@@ -33,7 +33,11 @@ export function createServer({OPENAI_API_KEY,OPENAI_MODEL,APP_TOKEN,EXTENSION_ID
  busy=true;
  try{
  const parsed=await readJsonBody(req);
- if(parsed.error==='too_large')return send(413,{error:'Conversa muito longa. Reduza o trecho.'});
+ if(parsed.error==='too_large'){
+ // O restante do corpo não foi lido: fecha a conexão para não reaproveitar um socket com dados pendentes.
+ res.setHeader('Connection','close');
+ return send(413,{error:'Conversa muito longa. Reduza o trecho.'});
+ }
  if(parsed.error==='invalid_json')return send(400,{error:'JSON inválido na requisição.'});
  const input=parsed.value;
  if(!input||typeof input!=='object'||Array.isArray(input))return send(400,{error:'Requisição inválida.'});

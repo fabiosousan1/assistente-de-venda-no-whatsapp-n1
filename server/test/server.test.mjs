@@ -151,3 +151,54 @@ test('código de conexão errado retorna 401', async()=>{
  assert.equal(r.status,401);
  });
 });
+
+// Envia o corpo em pedaços separados por pausas, para que o servidor receba chunks HTTP distintos.
+function postInPieces(port,pieces,{keepAliveAgent}={}){
+ return new Promise((resolve,reject)=>{
+ const req=http.request({host:'127.0.0.1',port,path:'/analyze',method:'POST',agent:keepAliveAgent,headers:{
+ Origin:'chrome-extension://'+EXTENSION_ID,
+ Authorization:'Bearer '+APP_TOKEN,
+ 'Content-Type':'application/json'
+ }},res=>{
+ const chunks=[];
+ res.on('data',c=>chunks.push(c));
+ res.on('end',()=>resolve({status:res.statusCode,text:Buffer.concat(chunks).toString('utf8')}));
+ });
+ req.on('error',reject);
+ let i=0;
+ const next=()=>{
+ if(i<pieces.length){req.write(pieces[i++]);setTimeout(next,40)}
+ else req.end();
+ };
+ next();
+ });
+}
+
+test('UTF-8 dividido entre chunks HTTP reais chega íntegro à OpenAI', async()=>{
+ const captured=[];
+ const chat='Cliente: ação é ótima 😀 obrigado';
+ const buffer=Buffer.from(JSON.stringify({chat,offers:'ç'}),'utf8');
+ const cedilha=buffer.indexOf(Buffer.from('ç','utf8'));
+ const emoji=buffer.indexOf(Buffer.from('😀','utf8'));
+ const pieces=splitAt(buffer,[cedilha+1,emoji+2]);
+ await withServer(fakeOpenAI(captured),async port=>{
+ const r=await postInPieces(port,pieces);
+ assert.equal(r.status,200);
+ });
+ assert.equal(JSON.parse(JSON.parse(captured[0].body).input).chat,chat);
+});
+
+test('após 413 a conexão é encerrada e a requisição seguinte funciona', async()=>{
+ const captured=[];
+ const agent=new http.Agent({keepAlive:true,maxSockets:1});
+ try{
+ await withServer(fakeOpenAI(captured),async port=>{
+ const big=Buffer.from(JSON.stringify({chat:'a'.repeat(200000),offers:''}),'utf8');
+ const pieces=[];for(let i=0;i<big.length;i+=16384)pieces.push(big.subarray(i,i+16384));
+ const first=await postInPieces(port,pieces,{keepAliveAgent:agent});
+ assert.equal(first.status,413);
+ const second=await postInPieces(port,[Buffer.from(JSON.stringify({chat:'oi',offers:''}))],{keepAliveAgent:agent});
+ assert.equal(second.status,200);
+ });
+ }finally{agent.destroy()}
+});
